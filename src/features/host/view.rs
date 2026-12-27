@@ -21,9 +21,10 @@ use super::ft_server::{FileEvent, FileHook, VirtualDrives, is_risky};
 use super::os_input::{self, Setup};
 use super::session::{Gate, HostConfig, HostPerf, register_repeater_mode_ii, serve_stream};
 use crate::features::connection::{ConnectRequest, Credentials, ServerAddress, SessionOptions};
+use crate::features::repeater;
 use crate::shared::crypto::{
-    BruteForceLimiter, PIN_DIGITS, format_code, generate_password, generate_pin,
-    generate_session_code, normalize_code,
+    BruteForceLimiter, PIN_DIGITS, SESSION_CODE_DIGITS, format_code, generate_password,
+    generate_pin, generate_session_code, normalize_code,
 };
 use crate::shared::theme;
 
@@ -80,6 +81,8 @@ pub enum HostUiEvent {
         attempts: u32,
         locked: bool,
     },
+    /// Whether the default repeater has our code (reachable from the internet), or why not.
+    Internet(Result<(), String>),
     Stopped(String),
 }
 
@@ -138,10 +141,13 @@ pub struct HostView {
     consent_tx: Option<Sender<bool>>,
     consent_since: Option<Instant>,
     waiting_since: Option<Instant>,
+    /// Last word from the default repeater; `None` when there is none or it has not answered yet.
+    internet: Option<Result<(), String>>,
 
     // Background Host thread control handles
     stop_flag: Arc<AtomicBool>,
     active_stream: Arc<Mutex<Option<TcpStream>>>,
+    repeater_stream: Arc<Mutex<Option<TcpStream>>>,
     events_rx: Option<Receiver<HostUiEvent>>,
 }
 
@@ -188,8 +194,10 @@ impl Default for HostView {
             consent_tx: None,
             consent_since: None,
             waiting_since: None,
+            internet: None,
             stop_flag: Arc::new(AtomicBool::new(false)),
             active_stream: Arc::new(Mutex::new(None)),
+            repeater_stream: Arc::new(Mutex::new(None)),
             events_rx: None,
         }
     }
@@ -249,8 +257,8 @@ impl HostView {
             self.repeater_addr = r;
         }
         // The code is an address, not a secret, so it stays the same between launches; the PIN does not.
-        if let Some(c) =
-            get(KEY_HOST_CODE).filter(|c| c.len() == 6 && c.chars().all(|d| d.is_ascii_digit()))
+        if let Some(c) = get(KEY_HOST_CODE)
+            .filter(|c| c.len() == SESSION_CODE_DIGITS && c.chars().all(|d| d.is_ascii_digit()))
         {
             self.saved_code = c.clone();
             self.session_code = c;
@@ -324,8 +332,8 @@ impl HostView {
             )
         } else if self.use_e2ee_pin {
             fill(
-                tr("Lucarna Studio E2EE Invitation\nAddress: {}\nSession Code: {}\nE2EE PIN: {}"),
-                &[&(self.bind_addr.trim()), &code_fmt, &self.pin],
+                tr("Lucarna Invitation\nSession Code: {}\nE2EE PIN: {}"),
+                &[&code_fmt, &self.pin],
             )
         } else {
             fill(
@@ -386,14 +394,17 @@ impl HostView {
     pub fn start_sharing(&mut self, ctx: &egui::Context) {
         self.stop_sharing();
         self.failed_pins = 0;
+        self.internet = None;
         self.stop_flag = Arc::new(AtomicBool::new(false));
         self.active_stream = Arc::new(Mutex::new(None));
+        self.repeater_stream = Arc::new(Mutex::new(None));
 
         let (tx, rx) = mpsc::channel();
         self.events_rx = Some(rx);
 
         let stop_flag = self.stop_flag.clone();
         let active_stream = self.active_stream.clone();
+        let repeater_stream = self.repeater_stream.clone();
         let use_repeater = self.use_repeater;
         if use_repeater {
             Self::save_pref(ctx, KEY_HOST_REPEATER, self.repeater_addr.trim());
@@ -439,6 +450,8 @@ impl HostView {
                 },
                 stop_flag,
                 active_stream,
+                repeater_stream,
+                session_gate: Arc::new(Mutex::new(())),
                 pin,
                 tx,
                 ctx,
@@ -447,6 +460,15 @@ impl HostView {
             if use_repeater {
                 run_repeater_host_loop(repeater_addr, session_code, run);
             } else {
+                // With a default repeater, register there too, in parallel with LAN discovery, so the
+                // viewer connects with just the 9-digit code and PIN from anywhere.
+                if use_e2ee && let Some(default_repeater) = repeater::default_repeater_addr() {
+                    let relay_code = session_code.clone();
+                    let relay_run = run.clone();
+                    std::thread::spawn(move || {
+                        run_default_repeater_host_loop(default_repeater, relay_code, relay_run);
+                    });
+                }
                 run_listener_host_loop(bind_addr, session_code, use_e2ee, run);
             }
         });
@@ -457,6 +479,9 @@ impl HostView {
         self.waiting_since = None;
         self.stop_flag.store(true, Ordering::SeqCst);
         if let Some(stream) = self.active_stream.lock().unwrap().take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        if let Some(stream) = self.repeater_stream.lock().unwrap().take() {
             let _ = stream.shutdown(Shutdown::Both);
         }
         if self.is_running() {
@@ -629,7 +654,20 @@ impl HostView {
                         );
                     }
                 }
+                HostUiEvent::Internet(state) => {
+                    // The host thread repeats itself on every retry; only a change is news.
+                    if self.internet.as_ref() != Some(&state) {
+                        let (text, alert) = internet_note(&state);
+                        self.push_audit(text, alert);
+                        self.internet = Some(state);
+                    }
+                }
                 HostUiEvent::Stopped(reason) => {
+                    // The repeater thread must not go on sharing when the listener could not start.
+                    self.stop_flag.store(true, Ordering::SeqCst);
+                    if let Some(stream) = self.repeater_stream.lock().unwrap().take() {
+                        let _ = stream.shutdown(Shutdown::Both);
+                    }
                     self.transfer = None;
                     self.consent_tx = None;
                     self.consent_since = None;
@@ -1012,7 +1050,12 @@ impl HostView {
                 Some(&mut refresh),
             );
             if refresh {
-                self.regenerate_credentials();
+                if self.is_running() {
+                    // The code in use is already announced; only the PIN can change while sharing.
+                    self.set_pin(generate_pin());
+                } else {
+                    self.regenerate_credentials();
+                }
             }
         });
     }
@@ -1132,9 +1175,12 @@ impl HostView {
         ui.add_space(18.0);
         ui.add(egui::Separator::default().spacing(0.0));
         ui.add_space(14.0);
-        ui.label(RichText::new(tr("How they reach you")).size(13.0).strong());
-        ui.add_space(8.0);
-        self.reach_options(ui);
+        egui::CollapsingHeader::new(RichText::new(tr("Advanced options")).size(13.0).strong())
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+                self.reach_options(ui);
+            });
     }
 
     /// Direct (LAN) or through a repeater, and the address that goes with it.
@@ -1518,6 +1564,12 @@ impl HostView {
                 );
             });
         });
+        if let Some(state) = &self.internet {
+            let (text, alert) = internet_note(state);
+            let color = if alert { p.danger } else { p.text2 };
+            ui.add_space(6.0);
+            ui.label(RichText::new(text).size(13.0).color(color));
+        }
         ui.add_space(18.0);
         self.code_cards(ui);
         ui.add_space(16.0);
@@ -1866,7 +1918,7 @@ impl HostView {
                             ui,
                             "join_code",
                             &mut self.viewer_target_code,
-                            6,
+                            SESSION_CODE_DIGITS,
                             false,
                             autofocus,
                         );
@@ -2166,10 +2218,20 @@ fn digit_boxes(
     if autofocus {
         ui.memory_mut(|m| m.request_focus(id));
     }
-    let (box_w, gap, split_gap) = (56.0, 8.0, 12.0);
-    let extra = if len == 6 { split_gap } else { 0.0 };
-    let total = len as f32 * box_w + (len as f32 - 1.0) * gap + extra;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(total, 64.0), egui::Sense::click());
+    let (box_w, box_h, gap, split_gap, font_size) = if len == 9 {
+        (42.0, 56.0, 6.0, 12.0, 24.0)
+    } else {
+        (56.0, 64.0, 8.0, 12.0, 28.0)
+    };
+    let groups = if len == 9 {
+        2.0
+    } else if len == 6 {
+        1.0
+    } else {
+        0.0
+    };
+    let total = len as f32 * box_w + (len as f32 - 1.0) * gap + groups * split_gap;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(total, box_h), egui::Sense::click());
     let mut editor = ui.new_child(
         egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(rect.min, egui::vec2(2.0, 2.0))),
     );
@@ -2189,10 +2251,15 @@ fn digit_boxes(
     let cursor = text.chars().count().min(len.saturating_sub(1));
     let digits: Vec<char> = text.chars().collect();
     for i in 0..len {
-        let x = rect.left()
-            + i as f32 * (box_w + gap)
-            + if len == 6 && i >= 3 { split_gap } else { 0.0 };
-        let r = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(box_w, 64.0));
+        let splits_before = if len == 9 {
+            (i / 3) as f32
+        } else if len == 6 && i >= 3 {
+            1.0
+        } else {
+            0.0
+        };
+        let x = rect.left() + i as f32 * (box_w + gap) + splits_before * split_gap;
+        let r = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(box_w, box_h));
         let active = focused && i == cursor;
         ui.painter().rect(
             r,
@@ -2206,7 +2273,7 @@ fn digit_boxes(
                 r.center(),
                 egui::Align2::CENTER_CENTER,
                 if mask { '•' } else { *d }.to_string(),
-                egui::FontId::monospace(28.0),
+                egui::FontId::monospace(font_size),
                 p.text,
             );
         }
@@ -2233,6 +2300,9 @@ struct HostRun {
     config: HostConfig,
     stop_flag: Arc<AtomicBool>,
     active_stream: Arc<Mutex<Option<TcpStream>>>,
+    repeater_stream: Arc<Mutex<Option<TcpStream>>>,
+    /// Ensures LAN and default-repeater loops serve at most one viewer at a time.
+    session_gate: Arc<Mutex<()>>,
     pin: Arc<Mutex<String>>,
     tx: Sender<HostUiEvent>,
     ctx: egui::Context,
@@ -2348,6 +2418,7 @@ fn run_listener_host_loop(bind_addr: String, session_code: String, use_e2ee: boo
     while !run.stopped() {
         match listener.accept() {
             Ok((mut stream, peer_addr)) => {
+                let _session_guard = run.session_gate.lock().unwrap();
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_nodelay(true);
                 // Until somebody says yes, a peer that stalls is cut off (the gate lifts this).
@@ -2417,6 +2488,121 @@ fn run_listener_host_loop(bind_addr: String, session_code: String, use_e2ee: boo
                 return;
             }
         }
+    }
+}
+
+/// What to tell the person sharing about the default repeater, and whether it is a problem.
+fn internet_note(state: &Result<(), String>) -> (String, bool) {
+    match state {
+        Ok(()) => (
+            tr("Reachable from the internet with the code.").into(),
+            false,
+        ),
+        Err(e) => (
+            fill(
+                tr("Only reachable on this network, still trying the repeater: {}"),
+                &[e],
+            ),
+            true,
+        ),
+    }
+}
+
+/// Companion loop for Lucarna's built-in `LUCREP1` repeater: keeps our 9-digit session code
+/// registered while sharing so viewers outside the LAN can connect with just code + PIN.
+/// Network errors here never stop the LAN listener; it reports them and retries until sharing stops.
+fn run_default_repeater_host_loop(repeater_addr: String, session_code: String, run: HostRun) {
+    let mut limiter = BruteForceLimiter::new();
+    let mut backoff = Duration::from_secs(2);
+    let token = repeater::new_host_token();
+    while !run.stopped() {
+        let registered =
+            repeater::register_host_with_repeater(&repeater_addr, &session_code, &token);
+        run.notify(HostUiEvent::Internet(
+            registered.as_ref().map(|_| ()).map_err(|e| e.to_string()),
+        ));
+        let mut stream = match registered {
+            Ok(s) => {
+                backoff = Duration::from_secs(2);
+                s
+            }
+            Err(_) => {
+                sleep_until_stopped(&run.stop_flag, backoff);
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+                continue;
+            }
+        };
+        if let Ok(cloned) = stream.try_clone() {
+            *run.repeater_stream.lock().unwrap() = Some(cloned);
+        }
+        // Stopped while registering: `stop_sharing` had no socket to close yet.
+        if run.stopped() {
+            return;
+        }
+        let paired = repeater::wait_for_viewer_pair(&mut stream);
+        *run.repeater_stream.lock().unwrap() = None;
+        if paired.is_err() || run.stopped() {
+            // Wait TTL, a restart or a dead connection: register again while still sharing. The pause
+            // keeps a repeater that accepts and hangs up from turning this into a busy loop.
+            sleep_until_stopped(&run.stop_flag, Duration::from_secs(1));
+            continue;
+        }
+
+        let _session_guard = run.session_gate.lock().unwrap();
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
+        if let Ok(cloned) = stream.try_clone() {
+            *run.active_stream.lock().unwrap() = Some(cloned);
+        }
+        let socket = stream.try_clone().ok();
+        let peer = format!("{repeater_addr} ({})", format_code(&session_code));
+        let before = limiter.failures;
+        let result = match crate::shared::crypto::host_e2ee_handshake(
+            &mut stream,
+            &run.current_pin(),
+            &mut limiter,
+        ) {
+            Ok(keys) => {
+                let mut config = run.config.clone();
+                config.gate = Some(run.gate(&peer, true, socket));
+                let mut e2ee = crate::shared::crypto::E2eeStream::new(&mut stream, keys);
+                let res = serve_stream(config, &mut e2ee);
+                limiter = BruteForceLimiter::new();
+                res
+            }
+            Err(e) => {
+                if limiter.failures > before {
+                    run.notify(HostUiEvent::PinFailed {
+                        peer: peer.clone(),
+                        attempts: limiter.failures,
+                        locked: limiter.is_locked(),
+                    });
+                }
+                Err(e)
+            }
+        };
+        *run.active_stream.lock().unwrap() = None;
+        let bad_pin = limiter.failures > 0 && result.is_err() && limiter.is_locked();
+        if !bad_pin {
+            run.finish(peer, result);
+        }
+        if limiter.is_locked() {
+            run.burn_pin(&mut limiter);
+        }
+        if !run.stopped() {
+            run.notify(HostUiEvent::Waiting {
+                endpoint: repeater_addr.clone(),
+                e2ee: true,
+            });
+        }
+    }
+}
+
+fn sleep_until_stopped(stop: &AtomicBool, total: Duration) {
+    let deadline = Instant::now() + total;
+    while !stop.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -2520,6 +2706,8 @@ mod tests {
             config: HostConfig::default(),
             stop_flag: Arc::new(AtomicBool::new(false)),
             active_stream: Arc::new(Mutex::new(None)),
+            repeater_stream: Arc::new(Mutex::new(None)),
+            session_gate: Arc::new(Mutex::new(())),
             pin: Arc::new(Mutex::new(pin.into())),
             tx,
             ctx: egui::Context::default(),
@@ -2532,6 +2720,98 @@ mod tests {
             _ => panic!("the host did not start waiting"),
         }
         (addr, run, rx, handle)
+    }
+
+    #[test]
+    fn the_page_says_when_the_repeater_fails_and_a_visit_through_it_ends_in_waiting() {
+        // A repeater that refuses the first registration, then accepts one and pairs it with nobody useful.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let mut tokens = Vec::new();
+            for reply in ["ERR code_in_use\n", "OK\nWAIT\nPAIRED\n"] {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut line = [0u8; 53];
+                s.read_exact(&mut line).unwrap();
+                tokens.push(line);
+                s.write_all(reply.as_bytes()).unwrap();
+            }
+            assert_eq!(tokens[0], tokens[1]);
+        });
+        let (tx, rx) = mpsc::channel();
+        let run = HostRun {
+            config: HostConfig::default(),
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            active_stream: Arc::new(Mutex::new(None)),
+            repeater_stream: Arc::new(Mutex::new(None)),
+            session_gate: Arc::new(Mutex::new(())),
+            pin: Arc::new(Mutex::new("123456".into())),
+            tx,
+            ctx: egui::Context::default(),
+            cooldown: Duration::from_millis(100),
+        };
+        let r = run.clone();
+        std::thread::spawn(move || run_default_repeater_host_loop(addr, "123456789".into(), r));
+        let next = || rx.recv_timeout(Duration::from_secs(8)).unwrap();
+        assert!(matches!(next(), HostUiEvent::Internet(Err(e)) if e.contains("already active")));
+        assert!(matches!(next(), HostUiEvent::Internet(Ok(()))));
+        assert!(matches!(next(), HostUiEvent::Disconnected { .. }));
+        assert!(matches!(next(), HostUiEvent::Waiting { .. }));
+        run.stop_flag.store(true, Ordering::SeqCst);
+    }
+
+    /// The path of the app on both sides, code and PIN only, through the repeater in `LUCARNA_REPEATER`.
+    #[test]
+    #[ignore = "needs a running repeater (LUCARNA_REPEATER)"]
+    fn live_own_repeater() {
+        let repeater = repeater::default_repeater_addr().expect("set LUCARNA_REPEATER");
+        let code = generate_session_code();
+        let (tx, host_rx) = mpsc::channel();
+        let run = HostRun {
+            config: HostConfig::default(),
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            active_stream: Arc::new(Mutex::new(None)),
+            repeater_stream: Arc::new(Mutex::new(None)),
+            session_gate: Arc::new(Mutex::new(())),
+            pin: Arc::new(Mutex::new("123456".into())),
+            tx,
+            ctx: egui::Context::default(),
+            cooldown: Duration::from_millis(100),
+        };
+        let (r, c) = (run.clone(), code.clone());
+        std::thread::spawn(move || run_default_repeater_host_loop(repeater, c, r));
+        let next = || host_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        match next() {
+            HostUiEvent::Internet(state) => state.expect("the repeater takes the code"),
+            _ => panic!("the host did not register first"),
+        }
+
+        let (tx, viewer_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            crate::session::run(
+                &ServerAddress::parse(&code).unwrap(),
+                None,
+                None,
+                &Credentials {
+                    user: String::new(),
+                    password: String::new(),
+                    pin: "123456".into(),
+                },
+                tx,
+                || {},
+            )
+        });
+        match next() {
+            HostUiEvent::Consent { reply, .. } => reply.send(true).unwrap(),
+            _ => panic!("the host did not ask for consent"),
+        }
+        match viewer_rx.recv_timeout(Duration::from_secs(20)).unwrap() {
+            crate::session::Event::Connected { outbound, .. } => outbound.close(),
+            crate::session::Event::Closed(why) => panic!("closed: {why}"),
+            _ => panic!("the viewer did not connect"),
+        }
+        run.stop_flag.store(true, Ordering::SeqCst);
     }
 
     #[test]
@@ -2753,7 +3033,7 @@ mod tests {
         let mut view = HostView::default();
         let old = (view.session_code.clone(), view.pin.clone());
         view.regenerate_credentials();
-        assert_eq!(view.session_code.len(), 6);
+        assert_eq!(view.session_code.len(), SESSION_CODE_DIGITS);
         assert_eq!(view.pin.len(), PIN_DIGITS);
         assert_ne!((view.session_code.clone(), view.pin.clone()), old);
         assert!(!view.audit_log.is_empty());

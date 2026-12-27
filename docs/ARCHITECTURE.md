@@ -67,6 +67,7 @@ flowchart TB
 | `sftp` | `protocol.rs`, `client.rs` | Cliente nativo SFTP v3 sobre `ssh -s target sftp` (Motor B de archivos) |
 | `chat` | `protocol.rs`, `view.rs` | Chat de texto de UltraVNC (mensaje 11) |
 | `ssh` | `mod.rs` | Lanza el `ssh` del sistema: túnel `-L` para VNC, mensajes de error con pista, y el modo askpass que responde la contraseña SSH desde el llavero |
+| `repeater` | `protocol.rs`, `rendezvous.rs`, `abuse_guard.rs`, `relay.rs` | Repetidor propio (`lucarna --repeater`, protocolo `LUCREP1`): empareja a quien comparte y a quien ayuda por un código de 9 dígitos y reenvía bytes cifrados sin leerlos. Un hilo por conexión, dos por sesión y uno de limpieza que manda `WAIT` cada 15 s. También trae el cliente que usan `host` y `session`; desactivado salvo que exista `LUCARNA_REPEATER` |
 | `session` | `mod.rs` | Conecta (directo, por repetidor o por túnel SSH), autentica, negocia y lee el socket en un bucle |
 | `shared` | `wire.rs` | Primitivas de lectura compartidas |
 

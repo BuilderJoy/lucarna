@@ -29,6 +29,7 @@ Plan para llegar desde el visor básico actual hasta un cliente que se pueda usa
 | Modo Estudio Fase 2 (`BUI-42`): servidor nativo de archivos RFB mensaje 7 sin SSH (`src/features/host/ft_server.rs`), unidades virtuales (`H:`, `M:`, `D:`, `V:`) y sandboxing con `canonicalize` | ✅ (2026-11-08) |
 | Modo Estudio Fase 3 (`BUI-43`): túnel E2EE (`src/shared/crypto.rs`) sobre Repetidor Modo II con X25519 efímero, PBKDF2-SHA256 con PIN de 4 dígitos, ChaCha20-Poly1305 (RFC 8439) y bloqueo tras 3 intentos fallidos | ✅ (2026-11-08) |
 | Modo Estudio Fase 4 (`BUI-44`): UI de Asistencia Rápida y Controles Anti-RAT en `egui` (`src/features/host/view.rs`), generador de Código/PIN, tarjeta Visor E2EE, banner flotante permanente y registro de auditoría en tiempo real | ✅ (2026-11-09) |
+| Repetidor propio de un solo puerto (`lucarna --repeater`, `src/features/repeater/`, receta en `packaging/repeater/`): código de 9 dígitos, relé ciego sobre E2EE, límites por IP y sesiones inactivas | ✅ (2026-12-27) código, tests e imagen Docker, probado con 500 sesiones y 2000 equipos en espera; guía en [repeater.md](repeater.md); **falta** un dominio propio y un servidor público, así que viene desactivado y se activa con `LUCARNA_REPEATER` |
 | Todo lo demás | ❌ (ver fases) |
 
 **Límite importante del diseño actual:** el bucle de `session/mod.rs` corta la conexión si recibe un tipo de mensaje que no conoce, y no hay forma de saltarse un mensaje RFB desconocido porque el protocolo no manda su longitud. **Regla:** no se anuncia una codificación ni se activa una función del servidor hasta que su parser está listo y probado.
@@ -495,6 +496,9 @@ flowchart TB
 ```
 
 ### Por qué NO construir una nube centralizada ni un agente propio con permisos SYSTEM
+
+> **Actualización (2026-12-27):** Lucarna incluye ahora un repetidor de un solo puerto (`lucarna --repeater`) que solo reenvía bytes cifrados y cualquiera puede alojar. No cambia lo que sigue: no hay agente SYSTEM ni red de relés, y quien lo opere asume el coste y el control de abuso.
+
 Herramientas como AnyDesk y TeamViewer funcionan con tres piezas propias: un agente residente con privilegios máximos (`SYSTEM` / `root`), un protocolo propietario y una red mundial de servidores de señalización y relé. **Replicar ese modelo en Lucarna no es prudente** por tres razones:
 1. **Riesgo crítico de seguridad:** una infraestructura central de coordinación o un agente propio corriendo como `SYSTEM` convierte a Lucarna en un objetivo de cadena de suministro (como ya les ocurrió a grandes actores del sector).
 2. **Coste y mantenimiento 24/7:** operar relés de tráfico de escritorio remoto para terceros exige servidores globales, ancho de banda continuo y moderación contra abuso/malware.
@@ -514,7 +518,7 @@ En lugar de servidores centrales de Lucarna, ofrecemos la misma facilidad de uso
 
 ## Fuera de alcance por ahora
 
-- Infraestructura en la nube propia de relé/señalización (por seguridad y coste; se usa SSH, Tailscale, Cloudflare Tunnel o repetidor propio bajo túnel).
+- Red mundial de relés y agente residente con permisos SYSTEM (por seguridad y coste). Sí existe un repetidor propio y ciego que cualquiera puede alojar; que el proyecto opere uno público es una decisión pendiente.
 - Codificación "Ultra" y "Ultra2" (propietarias, con compresión LZO); ZRLE y Tight las reemplazan.
 - ZYWRLE (con pérdida, poco usada).
 - Audio e impresión remota.
