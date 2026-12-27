@@ -51,7 +51,7 @@ VNC does not encrypt the session. Screen, keystrokes (including passwords you ty
 - **MS-Logon II:** a 31-bit key exchange that can be brute-forced in seconds, which exposes the **Windows** user and password.
 - **MS-Logon III:** a strong key exchange, but the credentials are still encrypted with DES (56 bits). Details in [docs/ultravnc-auth.md](docs/ultravnc-auth.md).
 
-**Never open port 5900 (or the repeater ports) to the internet.**
+**Never open port 5900 (or the ports of an UltraVNC repeater) to the internet.** Lucarna's own repeater is made for it: see [docs/repeater.md](docs/repeater.md).
 
 **Built-in SSH (recommended).** In the connection's properties, fill in **SSH** with `user@host[:port]`. Lucarna starts your system's `ssh` client, opens a tunnel and connects VNC through it, so screen, keyboard and UltraVNC file transfer are encrypted. If the VNC server runs on the SSH host itself, the tunnel ends at its loopback, so you can set UltraVNC to accept loopback connections only. Log in with your SSH keys (`~/.ssh`, ssh-agent, `~/.ssh/config`) or save an **SSH password**, kept in the OS keychain. Needs:
 

@@ -2761,6 +2761,59 @@ mod tests {
         run.stop_flag.store(true, Ordering::SeqCst);
     }
 
+    /// The path of the app on both sides, code and PIN only, through the repeater in `LUCARNA_REPEATER`.
+    #[test]
+    #[ignore = "needs a running repeater (LUCARNA_REPEATER)"]
+    fn live_own_repeater() {
+        let repeater = repeater::default_repeater_addr().expect("set LUCARNA_REPEATER");
+        let code = generate_session_code();
+        let (tx, host_rx) = mpsc::channel();
+        let run = HostRun {
+            config: HostConfig::default(),
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            active_stream: Arc::new(Mutex::new(None)),
+            repeater_stream: Arc::new(Mutex::new(None)),
+            session_gate: Arc::new(Mutex::new(())),
+            pin: Arc::new(Mutex::new("123456".into())),
+            tx,
+            ctx: egui::Context::default(),
+            cooldown: Duration::from_millis(100),
+        };
+        let (r, c) = (run.clone(), code.clone());
+        std::thread::spawn(move || run_default_repeater_host_loop(repeater, c, r));
+        let next = || host_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        match next() {
+            HostUiEvent::Internet(state) => state.expect("the repeater takes the code"),
+            _ => panic!("the host did not register first"),
+        }
+
+        let (tx, viewer_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            crate::session::run(
+                &ServerAddress::parse(&code).unwrap(),
+                None,
+                None,
+                &Credentials {
+                    user: String::new(),
+                    password: String::new(),
+                    pin: "123456".into(),
+                },
+                tx,
+                || {},
+            )
+        });
+        match next() {
+            HostUiEvent::Consent { reply, .. } => reply.send(true).unwrap(),
+            _ => panic!("the host did not ask for consent"),
+        }
+        match viewer_rx.recv_timeout(Duration::from_secs(20)).unwrap() {
+            crate::session::Event::Connected { outbound, .. } => outbound.close(),
+            crate::session::Event::Closed(why) => panic!("closed: {why}"),
+            _ => panic!("the viewer did not connect"),
+        }
+        run.stop_flag.store(true, Ordering::SeqCst);
+    }
+
     #[test]
     fn three_wrong_pins_burn_the_pin_and_the_host_keeps_listening() {
         let (addr, run, rx, handle) = live_host("123456");

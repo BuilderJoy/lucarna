@@ -110,7 +110,9 @@ impl RepeaterServer {
                     let guard = Arc::clone(&self.guard);
                     let metrics = Arc::clone(&self.metrics);
                     let timeout = self.config.handshake_timeout;
-                    thread::spawn(move || {
+                    // Out of threads, `thread::spawn` would panic and take every session down; this only
+                    // drops the new connection.
+                    let spawned = thread::Builder::new().spawn(move || {
                         handle_incoming_peer(
                             stream,
                             peer.ip(),
@@ -120,6 +122,11 @@ impl RepeaterServer {
                             timeout,
                         );
                     });
+                    if spawned.is_err() {
+                        self.metrics
+                            .rejected_connections
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(15));

@@ -23,6 +23,9 @@ services:
       - "900"
       - "--stats-interval"
       - "300"
+    # 2000 waiting hosts (1 descriptor each) and 500 sessions (4 each) need about 4000.
+    ulimits:
+      nofile: 16384
     read_only: true
     security_opt:
       - no-new-privileges:true
