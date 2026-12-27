@@ -12,6 +12,7 @@
 //! | `ssh` | The SSH tunnel, run with the system's `ssh` command. |
 //! | `chat` | Text chat with the person at the server. |
 //! | `host` | The other direction: sharing this computer. Start at its `mod.rs`. |
+//! | `repeater` | Built-in single-port blind repeater (`lucarna --repeater`) and its `LUCREP1` client helpers. |
 
 pub mod chat;
 pub mod clipboard;
@@ -20,5 +21,6 @@ pub mod file_transfer;
 pub mod host;
 pub mod input;
 pub mod remote_screen;
+pub mod repeater;
 pub mod sftp;
 pub mod ssh;

@@ -1,0 +1,30 @@
+services:
+  lucarna-repeater:
+    build:
+      context: ../..
+      dockerfile: packaging/repeater/Dockerfile
+    container_name: lucarna-repeater
+    restart: unless-stopped
+    ports:
+      # Expose TCP 443 publicly so outbound connections pass restrictive firewalls.
+      - "443:4443"
+    command:
+      - "--listen"
+      - "0.0.0.0:4443"
+      - "--max-sessions"
+      - "500"
+      - "--max-waiting"
+      - "2000"
+      - "--max-per-ip"
+      - "16"
+      - "--rate-limit"
+      - "20"
+      - "--wait-ttl"
+      - "900"
+      - "--stats-interval"
+      - "300"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

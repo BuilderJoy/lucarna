@@ -825,6 +825,8 @@ mod tests {
     fn live_host_speed_baseline() {
         let mut capturer = SystemCapturer::new((1280, 720));
         let mut zrle = ZrleEncoder::new();
+        let started = Instant::now();
+        let mut total_bytes: u64 = 0;
         for _ in 0..5 {
             let t = Instant::now();
             let frame = capturer.capture().unwrap();
@@ -832,6 +834,7 @@ mod tests {
             let (w, h) = (usize::from(frame.width), usize::from(frame.height));
             let t = Instant::now();
             let out = zrle.encode_rect(&frame.pixels, w, h).unwrap();
+            total_bytes += out.len() as u64;
             let colours: std::collections::HashSet<&[u8]> =
                 frame.pixels.chunks_exact(4).step_by(97).collect();
             println!(
@@ -842,6 +845,16 @@ mod tests {
                 out.len() / 1024
             );
         }
+        let secs = started.elapsed().as_secs_f64().max(1e-6);
+        let bytes_per_sec = total_bytes as f64 / secs;
+        let mbit_per_sec = (bytes_per_sec * 8.0) / 1_000_000.0;
+        println!(
+            "Total: {} KB in {:.2} s -> {:.0} B/s ({:.2} Mbit/s)",
+            total_bytes / 1024,
+            secs,
+            bytes_per_sec,
+            mbit_per_sec,
+        );
     }
 
     #[test]

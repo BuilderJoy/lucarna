@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 pub const PORT: u16 = 5951;
 const FIND: &[u8] = b"LUCARNA-FIND1 ";
 const HERE: &[u8] = b"LUCARNA-HERE1 ";
-const SEARCH: Duration = Duration::from_millis(1500);
+const SEARCH: Duration = Duration::from_millis(500);
 
 /// True when `host` looks like a session code (6 to 9 digits) and not like a host name.
 pub fn is_code(host: &str) -> bool {

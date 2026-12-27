@@ -11,12 +11,13 @@
 //! | Encryption with a PIN | `shared/crypto.rs` |
 //! | Colours, translations, byte helpers | `shared/` |
 //!
-//! # The three ways this program starts
+//! # The four ways this program starts
 //!
 //! `main` checks them in order:
 //! 1. **askpass**: `ssh` ran us to ask for a saved SSH password. Answer and exit; no window.
 //! 2. **`--host`**: share this computer from a terminal; no window.
-//! 3. **The app**: open the window and hand control to `app::App`.
+//! 3. **`--repeater`**: run Lucarna's blind single-port session repeater; no window.
+//! 4. **The app**: open the window and hand control to `app::App`.
 
 // Release builds on Windows are GUI apps: no console window behind Lucarna.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -37,6 +38,10 @@ fn main() -> eframe::Result {
     }
     // `--host [addr] [--password <pw>]` runs the embedded RFB 3.8 + Native File Transfer Host.
     if let Some(code) = features::host::cli_host() {
+        std::process::exit(code);
+    }
+    // `--repeater [--listen 0.0.0.0:443]` runs Lucarna's blind single-port session repeater.
+    if let Some(code) = features::repeater::cli_repeater() {
         std::process::exit(code);
     }
     let options = eframe::NativeOptions {

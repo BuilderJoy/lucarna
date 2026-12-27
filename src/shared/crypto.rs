@@ -35,6 +35,8 @@ use crate::shared::wire::invalid;
 pub const MAX_PIN_FAILURES: u32 = 3;
 /// Digits in the E2EE PIN.
 pub const PIN_DIGITS: usize = 6;
+/// Digits in a session code (9 digits = 900 million combinations, formatted XXX-XXX-XXX).
+pub const SESSION_CODE_DIGITS: usize = 9;
 pub const E2EE_MAGIC: &[u8; 8] = b"LUCE2E02";
 
 /// Constant-time slice comparison.
@@ -395,11 +397,11 @@ pub fn format_code(raw: &str) -> String {
     }
 }
 
-/// Generates a random 6-digit numeric session code.
+/// Generates a random 9-digit numeric session code (never starts with 0).
 pub fn generate_session_code() -> String {
-    let mut b = [0u8; 4];
+    let mut b = [0u8; 8];
     let _ = getrandom::fill(&mut b);
-    let val = (u32::from_le_bytes(b) % 900_000) + 100_000;
+    let val = (u64::from_le_bytes(b) % 900_000_000) + 100_000_000;
     val.to_string()
 }
 

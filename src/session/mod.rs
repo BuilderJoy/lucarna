@@ -39,6 +39,7 @@ use crate::features::connection::{Credentials, ServerAddress, SshTarget, handsha
 use crate::features::file_transfer::{self, DualFiles, FileOps, RemoteFiles};
 use crate::features::host::discovery;
 use crate::features::remote_screen::{self, Framebuffer};
+use crate::features::repeater;
 use crate::features::sftp::SftpClient;
 use crate::features::ssh::Tunnel;
 use crate::shared::crypto::{E2eeReader, E2eeStream, E2eeWriter, viewer_e2ee_handshake};
@@ -263,13 +264,16 @@ pub fn run(
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Tries every resolved address (IPv6 and IPv4) with a timeout, instead of the OS default of minutes.
+/// When `address` is a session code (no custom repeater), tries LAN discovery first and then the default
+/// repeater, if there is one.
 fn connect(address: &ServerAddress) -> io::Result<TcpStream> {
+    if let Some((code, _)) = address.host_port()
+        && discovery::is_code(code)
+    {
+        return connect_to_session_code(code);
+    }
     let mut last = io::Error::new(io::ErrorKind::NotFound, "host not found");
-    // A session code instead of a host name: ask the local network who shares under it.
-    let addrs: Vec<_> = match address.host_port() {
-        Some((code, _)) if discovery::is_code(code) => vec![discovery::find(code)?],
-        _ => address.as_str().to_socket_addrs()?.collect(),
-    };
+    let addrs: Vec<_> = address.as_str().to_socket_addrs()?.collect();
     addrs
         .into_iter()
         .find_map(|a| {
@@ -278,6 +282,15 @@ fn connect(address: &ServerAddress) -> io::Result<TcpStream> {
                 .ok()
         })
         .ok_or(last)
+}
+
+/// Reaches a host by session code: the local network first, then the default repeater, if there is one.
+fn connect_to_session_code(code: &str) -> io::Result<TcpStream> {
+    let lan = discovery::find(code).and_then(|a| TcpStream::connect_timeout(&a, TIMEOUT));
+    match (lan, repeater::default_repeater_addr()) {
+        (Err(_), Some(repeater)) => repeater::join_session_via_repeater(&repeater, code),
+        (lan, _) => lan,
+    }
 }
 
 /// Tests reaching a target and authenticating without starting a full session.

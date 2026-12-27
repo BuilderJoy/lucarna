@@ -364,6 +364,15 @@ static ES: &[(&str, &str)] = &[
         "The code and PIN only work while you are sharing.",
         "El código y el PIN solo funcionan mientras compartes.",
     ),
+    ("Advanced options", "Opciones avanzadas"),
+    (
+        "Reachable from the internet with the code.",
+        "Accesible desde internet con el código.",
+    ),
+    (
+        "Only reachable on this network, still trying the repeater: {}",
+        "Solo accesible en esta red; se sigue intentando con el repetidor: {}",
+    ),
     ("How they reach you", "Cómo se conectan contigo"),
     ("Code", "Código"),
     ("Copy invitation", "Copiar invitación"),
@@ -484,6 +493,10 @@ static ES: &[(&str, &str)] = &[
     ("List view", "Vista de lista"),
     ("Listen on", "Escuchar en"),
     ("Local disk", "Disco local"),
+    (
+        "Lucarna Invitation\nSession Code: {}\nE2EE PIN: {}",
+        "Invitación de Lucarna\nCódigo de sesión: {}\nPIN E2EE: {}",
+    ),
     (
         "Lucarna QuickSupport Invitation\nRepeater: {}\nSession Code: {} (ID:{})\nE2EE PIN: {}",
         "Invitación de Lucarna QuickSupport\nRepetidor: {}\nCódigo de sesión: {} (ID:{})\nPIN E2EE: {}",
